@@ -1,0 +1,113 @@
+{
+	"geode": "6.1.0",
+	"gd": { "ios": "2.2091", "mac": "2.2091" },
+	"id": "reuel.mod-menu",
+	"name": "Mod Menu",
+	"version": "v1.0.0",
+	"developer": "Reuel",
+	"description": "Noclip, speedhack and a death flash for iPhone, iPad and Mac.",
+	"settings": {
+		"noclip": { "type": "bool", "name": "Noclip", "description": "You can't die. You go straight through spikes and walls.", "default": false },
+		"death-flash": { "type": "bool", "name": "Death Flash", "description": "The screen flashes red when you would have died (noclip only).", "default": true, "enable-if": "noclip" },
+		"speedhack": { "type": "bool", "name": "Speedhack", "description": "Change how fast the game runs inside levels.", "default": false },
+		"speed": { "type": "float", "name": "Speed", "description": "1.0 is normal. Lower is slower, higher is faster.", "default": 1.0, "min": 0.1, "max": 3.0, "enable-if": "speedhack",
+			"control": { "arrows": true, "arrow-step": 0.1, "slider": true, "slider-step": 0.05, "input": true } }
+	}
+}
+cmake_minimum_required(VERSION 3.21)
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+if ("${CMAKE_SYSTEM_NAME}" STREQUAL "iOS" OR IOS)
+    set(CMAKE_OSX_ARCHITECTURES "arm64")
+else()
+    set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64")
+endif()
+set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+project(ModMenu VERSION 1.0.0)
+add_library(${PROJECT_NAME} SHARED src/main.cpp)
+if (NOT DEFINED ENV{GEODE_SDK})
+    message(FATAL_ERROR "Unable to find Geode SDK!")
+endif()
+add_subdirectory($ENV{GEODE_SDK} ${CMAKE_CURRENT_BINARY_DIR}/geode)
+setup_geode_mod(${PROJECT_NAME})
+#include <Geode/Geode.hpp>
+#include <Geode/modify/PlayLayer.hpp>
+using namespace geode::prelude;
+
+namespace {
+    bool isOn(char const* key) { return Mod::get()->getSettingValue<bool>(key); }
+
+    void applySpeed() {
+        float speed = 1.f;
+        if (isOn("speedhack")) speed = static_cast<float>(Mod::get()->getSettingValue<double>("speed"));
+        CCDirector::get()->getScheduler()->setTimeScale(speed);
+    }
+    void resetSpeed() { CCDirector::get()->getScheduler()->setTimeScale(1.f); }
+
+    void deathFlash(PlayLayer* layer) {
+        if (layer->getChildByID("death-flash"_spr)) return;
+        auto size = CCDirector::get()->getWinSize();
+        auto tint = CCLayerColor::create({255, 0, 0, 90}, size.width, size.height);
+        tint->setID("death-flash"_spr);
+        tint->setZOrder(1000);
+        layer->addChild(tint);
+        tint->runAction(CCSequence::create(CCFadeOut::create(0.25f), CCRemoveSelf::create(), nullptr));
+    }
+}
+
+class $modify(MenuPlayLayer, PlayLayer) {
+    bool init(GJGameLevel* level, bool useReplay, bool dontCreateObjects) {
+        if (!PlayLayer::init(level, useReplay, dontCreateObjects)) return false;
+        applySpeed();
+        return true;
+    }
+    void resume() { PlayLayer::resume(); applySpeed(); }
+    void onQuit() { resetSpeed(); PlayLayer::onQuit(); }
+    void destroyPlayer(PlayerObject* player, GameObject* object) {
+        if (isOn("noclip")) {
+            if (isOn("death-flash")) deathFlash(this);
+            return;
+        }
+        PlayLayer::destroyPlayer(player, object);
+
+    }
+};
+name: Build Mod Menu
+on:
+  workflow_dispatch:
+  push:
+    branches: ["**"]
+permissions:
+  contents: write
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        config:
+          - { name: iOS, os: macos-latest, target: iOS }
+          - { name: macOS, os: macos-latest, target: MacOS }
+    name: ${{ matrix.config.name }}
+    runs-on: ${{ matrix.config.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: geode-sdk/build-geode-mod@main
+        with:
+          combine: true
+          target: ${{ matrix.config.target }}
+  package:
+    runs-on: ubuntu-latest
+    needs: ['build']
+    steps:
+      - uses: geode-sdk/build-geode-mod/combine@main
+        id: build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Mod Menu
+          path: ${{ steps.build.outputs.build-output }}
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Mod Menu (latest build)
+          files: ${{ steps.build.outputs.build-output }}/*.geode
+          make_latest: true
